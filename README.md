@@ -2,11 +2,18 @@
 
 A local-practice mod for PolyTrack 0.6.3.
 
-## Current status — 0.1.4
+## Current status — 0.1.5
 
-The mod displays an in-game practice recorder. It records keyboard input events (WASD, arrow keys, and space) with relative timestamps, saves sessions in this browser's local storage, and exports them as JSON.
+The mod includes:
+- A keyboard practice recorder for WASD, arrow keys, and space.
+- Local session storage, including compatibility with recordings saved by 0.1.4.
+- JSON export of practice recordings.
+- A diagnostic probe that lists candidate game-related global object names and their property keys, plus exposed PolyModLoader method names.
+- Optional JSON export of the diagnostic scan.
 
-This is input logging only: it does not yet read vehicle physics or track position, control the car, or train an autonomous driver. It does not submit leaderboard times.
+The diagnostic probe reads names and property keys only; it does not read or change car-state values. It helps identify a supported telemetry route before any autonomous driving is attempted.
+
+This is not yet an autonomous driver. It does not control the car or submit leaderboard times.
 
 ## Install with PolyModLoader
 
@@ -21,4 +28,4 @@ In PolyModLoader:
 4. Turn **Auto Update** on if you want future published versions to be picked up automatically.
 5. Import the mod, return to the mod list, then choose **Apply** to reload.
 
-No leaderboard submission functionality is planned.
+No leaderboard submission functionality is included.
