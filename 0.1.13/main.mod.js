@@ -1,0 +1,415 @@
+import { PolyMod, MixinType } from "https://cdn.polymodloader.com/cb/PolyTrackMods/PolyModLoader/0.6.3/PolyTypes.js";
+
+const STORAGE_KEY = "polytrack-ai-driver-recordings-v015";
+const LEGACY_STORAGE_KEY = "polytrack-ai-driver-recordings-v014";
+const TRACKED_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright", " "]);
+const CANDIDATE_NAME = /game|car|vehicle|physics|sim|track|world|player|state/i;
+
+const WORKER_OUT_HOOK = `
+function __aiDriverDecodeCarState(bytes) {
+    if (!bytes || bytes.length !== 227) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let p = 4;
+    const u8 = () => { if (p + 1 > bytes.length) throw new Error("short u8"); return view.getUint8(p++); };
+    const u16 = () => { if (p + 2 > bytes.length) throw new Error("short u16"); const v = view.getUint16(p, true); p += 2; return v; };
+    const u24 = () => { if (p + 3 > bytes.length) throw new Error("short u24"); const v = view.getUint8(p) | (view.getUint8(p+1) << 8) | (view.getUint8(p+2) << 16); p += 3; return v; };
+    const f32 = () => { if (p + 4 > bytes.length) throw new Error("short f32"); const v = view.getFloat32(p, true); p += 4; return Number.isFinite(v) ? Number(v.toFixed(4)) : null; };
+    const vec = n => Array.from({length:n}, f32);
+    const frames = u24();
+    const speedKmh = f32();
+    const flags = u8();
+    const finishFrames = (flags & 2) ? u24() : null;
+    const nextCheckpoint = u16();
+    const position = vec(3);
+    const quaternion = vec(4);
+    const impulseCount = u8();
+    if (impulseCount > 4) throw new Error("invalid impulse count " + impulseCount);
+    const collisionImpulses = vec(impulseCount);
+    const wheelContacts = [];
+    for (let i = 0; i < 4; i++) {
+        if (flags & (8 << i)) wheelContacts.push({position:vec(3), normal:vec(3)});
+        else wheelContacts.push(null);
+    }
+    const suspension = vec(4);
+    const suspensionVelocity = vec(4);
+    const wheelDelta = vec(4);
+    const skid = vec(4);
+    const steering = f32();
+    const controlByte = u8();
+    return {
+        carIdHeader: view.getUint32(0, true),
+        frames, speedKmh,
+        hasStarted: !!(flags & 1),
+        finishFrames,
+        nextCheckpoint,
+        hasCheckpointToRespawnAt: !!(flags & 4),
+        position, quaternion,
+        collisionImpulses, wheelContacts,
+        suspension, suspensionVelocity, wheelDelta, skid,
+        steering,
+        controls: {up:!!(controlByte&1), right:!!(controlByte&2), down:!!(controlByte&4), left:!!(controlByte&8), reset:!!(controlByte&16), brakeLight:!!(controlByte&32)},
+        bytesConsumed: p,
+        trailingLength: bytes.length - p,
+        trailingPreview: Array.from(bytes.slice(p, Math.min(bytes.length, p + 32)))
+    };
+}
+const __aiDriverOriginalPostMessage = self.postMessage.bind(self);
+let __aiDriverAutoCount = 0;
+let __aiDriverDecodedLast = null;
+const __aiDriverDecodedRanges = {speedKmh:{min:Infinity,max:-Infinity}, steering:{min:Infinity,max:-Infinity}, position:[{min:Infinity,max:-Infinity},{min:Infinity,max:-Infinity},{min:Infinity,max:-Infinity}]};
+const __aiDriverDecodedErrors = [];
+const __aiDriverAutoStats = Array.from({length: 227}, () => ({changes: 0, min: 255, max: 0, last: null}));
+const __aiDriverFloatStats = Array.from({length: 56}, () => ({min: Infinity, max: -Infinity, changes: 0, last: null}));
+self.postMessage = function (...args) {
+    try {
+        const data = args[0];
+        if (data && data.messageType === 10 && __aiDriverAutoCount < 300) {
+            const buffers = Array.isArray(data.carStateBuffers) ? data.carStateBuffers : [];
+            const buffer = buffers[0];
+            let bytes = null;
+            if (buffer instanceof ArrayBuffer) bytes = new Uint8Array(buffer);
+            else if (ArrayBuffer.isView(buffer)) bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+            if (bytes && bytes.length === 227) {
+                try {
+                    const decoded = __aiDriverDecodeCarState(bytes);
+                    __aiDriverDecodedLast = decoded;
+                    for (const key of ["speedKmh", "steering"]) {
+                        const value = decoded[key];
+                        if (Number.isFinite(value)) {
+                            __aiDriverDecodedRanges[key].min = Math.min(__aiDriverDecodedRanges[key].min, value);
+                            __aiDriverDecodedRanges[key].max = Math.max(__aiDriverDecodedRanges[key].max, value);
+                        }
+                    }
+                    for (let axis = 0; axis < 3; axis++) {
+                        const value = decoded.position[axis];
+                        if (Number.isFinite(value)) {
+                            __aiDriverDecodedRanges.position[axis].min = Math.min(__aiDriverDecodedRanges.position[axis].min, value);
+                            __aiDriverDecodedRanges.position[axis].max = Math.max(__aiDriverDecodedRanges.position[axis].max, value);
+                        }
+                    }
+                } catch (error) {
+                    if (__aiDriverDecodedErrors.length < 5) __aiDriverDecodedErrors.push(String(error && error.message || error));
+                }
+                for (let i = 0; i < bytes.length; i++) {
+                    const s = __aiDriverAutoStats[i], v = bytes[i];
+                    if (s.last !== null && s.last !== v) s.changes++;
+                    s.last = v; s.min = Math.min(s.min, v); s.max = Math.max(s.max, v);
+                }
+                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                for (let i = 0; i < 56; i++) {
+                    const offset = i * 4;
+                    const v = view.getFloat32(offset, true);
+                    if (!Number.isFinite(v) || Math.abs(v) > 1000000) continue;
+                    const s = __aiDriverFloatStats[i];
+                    if (s.last !== null && Math.abs(s.last - v) > 0.0001) s.changes++;
+                    s.last = v; s.min = Math.min(s.min, v); s.max = Math.max(s.max, v);
+                }
+            }
+            __aiDriverAutoCount++;
+            if (__aiDriverAutoCount === 300) {
+                const byteReport = __aiDriverAutoStats.map((s, offset) => ({offset, changes:s.changes, min:s.min, max:s.max})).filter(s => s.changes > 0).sort((a,b) => b.changes-a.changes);
+                const floatReport = __aiDriverFloatStats.map((s, index) => ({offset:index*4, changes:s.changes, min:Number.isFinite(s.min)?s.min:null, max:Number.isFinite(s.max)?s.max:null})).filter(s => s.changes > 0).sort((a,b) => b.changes-a.changes);
+                const report = {version:"0.1.13", samples:__aiDriverAutoCount, bufferCount:buffers.length, byteLength:227, decodedState:{lastFrame:__aiDriverDecodedLast, ranges:__aiDriverDecodedRanges, errors:__aiDriverDecodedErrors}, mostChangingBytes:byteReport, changingFloatCandidates:floatReport};
+                console.log('[AI Driver Lab] AUTOMATIC STATE ANALYSIS\\n' + JSON.stringify(report));
+            }
+        }
+    } catch (error) { console.log('[AI Driver Lab] automatic analysis error', String(error)); }
+    return __aiDriverOriginalPostMessage(...args);
+};
+`;
+
+const WORKER_IN_HOOK = `
+try {
+    const __aiDriverMessage = t && t.data;
+    if (typeof __aiDriverInCount === "number" && __aiDriverInCount < 20) {
+        console.log("[AI Driver Lab worker] IN", {
+            messageType: __aiDriverMessage && __aiDriverMessage.messageType,
+            keys: __aiDriverMessage && typeof __aiDriverMessage === "object" ? Object.keys(__aiDriverMessage) : []
+        });
+        __aiDriverInCount++;
+    }
+} catch (error) {
+    console.log("[AI Driver Lab worker] input diagnostic error", String(error));
+}
+`;
+
+class PolyTrackAIDriverLab extends PolyMod {
+    constructor() {
+        super();
+        this.recording = false;
+        this.startedAt = 0;
+        this.events = [];
+        this.sessions = this.loadSessions();
+        this.panel = null;
+        this.pml = null;
+        this.lastProbe = null;
+        this.handleKeyDown = (event) => this.recordKey(event, "down");
+        this.handleKeyUp = (event) => this.recordKey(event, "up");
+        this.preInit = (pml) => {
+            this.pml = pml;
+            try {
+                pml.registerSimWorkerMixin({
+                    type: MixinType.INSERT,
+                    token: "const $o = [];",
+                    func: WORKER_OUT_HOOK
+                });
+                pml.registerSimWorkerMixin({
+                    type: MixinType.INSERT,
+                    token: "((onmessage = (t) => {",
+                    func: "let __aiDriverInCount = 0;" + WORKER_IN_HOOK
+                });
+                this.workerHookRegistered = true;
+            } catch (error) {
+                this.workerHookError = String(error && error.message || error);
+                console.error("[AI Driver Lab] Could not register worker diagnostics:", error);
+            }
+        };
+        this.init = (pml) => { this.pml = pml; };
+        this.postInit = () => this.mountPanel();
+        this.onGameLoad = () => this.mountPanel();
+    }
+
+    loadSessions() {
+        const read = (key) => {
+            try {
+                const value = JSON.parse(localStorage.getItem(key) || "[]");
+                return Array.isArray(value) ? value : [];
+            } catch { return []; }
+        };
+        return [...read(LEGACY_STORAGE_KEY), ...read(STORAGE_KEY)];
+    }
+
+    saveSessions() {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.sessions));
+        } catch (error) {
+            console.warn("[AI Driver Lab] Could not save practice recordings:", error);
+            this.setStatus("Storage unavailable — export your sessions");
+        }
+    }
+
+    recordKey(event, action) {
+        if (!this.recording || !TRACKED_KEYS.has(String(event.key).toLowerCase())) return;
+        if (action === "down" && event.repeat) return;
+        this.events.push({ t: Math.round(performance.now() - this.startedAt), key: String(event.key).toLowerCase(), action });
+        this.updateStats();
+    }
+
+    safeObjectKeys(value) {
+        try {
+            if (!value || (typeof value !== "object" && typeof value !== "function")) return [];
+            return Object.keys(value).slice(0, 18);
+        } catch { return []; }
+    }
+
+    scanGameData() {
+        const safeNames = (value) => {
+            if (!Array.isArray(value)) return [];
+            return value.filter((name) => typeof name === "string").slice(0, 250);
+        };
+        const safeProbe = (label, fn) => {
+            try {
+                const result = fn();
+                return { label, ok: true, type: result === null ? "null" : typeof result, names: safeNames(result) };
+            } catch (error) {
+                return { label, ok: false, error: String(error && error.message || error).slice(0, 180) };
+            }
+        };
+        const probes = [];
+        if (this.pml && typeof this.pml.getFromPolyTrack === "function") {
+            probes.push(safeProbe("game bundle scope", () => this.pml.getFromPolyTrack("Object.getOwnPropertyNames(globalThis)")));
+        } else {
+            probes.push({ label: "game bundle scope", ok: false, error: "getFromPolyTrack unavailable" });
+        }
+        if (this.pml && typeof this.pml.getFromPolyTrackGlobal === "function") {
+            probes.push(safeProbe("global scope", () => this.pml.getFromPolyTrackGlobal("Object.getOwnPropertyNames(globalThis)")));
+        } else {
+            probes.push({ label: "global scope", ok: false, error: "getFromPolyTrackGlobal unavailable" });
+        }
+        const globals = [];
+        try {
+            for (const name of Object.keys(window)) {
+                if (!CANDIDATE_NAME.test(name)) continue;
+                const descriptor = Object.getOwnPropertyDescriptor(window, name);
+                if (!descriptor || !("value" in descriptor)) continue;
+                const value = descriptor.value;
+                globals.push({ name, type: value === null ? "null" : typeof value, keys: this.safeObjectKeys(value) });
+                if (globals.length >= 30) break;
+            }
+        } catch (error) {
+            console.warn("[AI Driver Lab] Window scan failed:", error);
+        }
+        const methods = this.safeObjectKeys(this.pml).filter((key) => {
+            try { return typeof this.pml[key] === "function"; } catch { return false; }
+        }).slice(0, 30);
+        this.lastProbe = {
+            app: "PolyTrack AI Driver Lab",
+            version: "0.1.13",
+            scannedAt: new Date().toISOString(),
+            note: "Names only. Probes evaluate Object.getOwnPropertyNames(globalThis); no game-state values are read or changed.",
+            pml: { available: !!this.pml, methods },
+            scopeProbes: probes,
+            candidateGlobals: globals
+        };
+        this.renderProbe();
+        this.setStatus("Scan complete — checked " + probes.length + " game access scopes");
+    }
+    renderProbe() {
+        const output = document.getElementById("polytrack-ai-driver-probe");
+        if (!output) return;
+        if (!this.lastProbe) {
+            output.textContent = "No scan yet. Choose Scan game data.";
+            return;
+        }
+        const lines = [];
+        lines.push("PML reference: " + (this.lastProbe.pml.available ? "available" : "not available"));
+        lines.push("PML methods: " + (this.lastProbe.pml.methods.join(", ") || "none detected"));
+        lines.push("");
+        for (const probe of (this.lastProbe.scopeProbes || [])) {
+            lines.push(probe.label + ": " + (probe.ok ? "OK (" + probe.type + ")" : "FAILED"));
+            if (probe.ok) lines.push("  names: " + (probe.names.join(", ") || "none returned"));
+            else lines.push("  error: " + probe.error);
+        }
+        lines.push("");
+        if (!this.lastProbe.candidateGlobals.length) {
+            lines.push("No matching global objects found. Game state may be inside modules or closures.");
+        }
+        for (const item of this.lastProbe.candidateGlobals) {
+            lines.push(item.name + " (" + item.type + ")");
+            if (item.keys.length) lines.push("  keys: " + item.keys.join(", "));
+        }
+        output.textContent = lines.join("\n");
+    }
+
+    mountPanel() {
+        if (typeof document === "undefined" || !document.body) return;
+        if (document.getElementById("polytrack-ai-driver-panel")) {
+            this.panel = document.getElementById("polytrack-ai-driver-panel");
+            return;
+        }
+        const panel = document.createElement("section");
+        panel.id = "polytrack-ai-driver-panel";
+        Object.assign(panel.style, {
+            position: "fixed", top: "12px", right: "12px", zIndex: "2147483647",
+            width: "min(360px, calc(100vw - 28px))", maxHeight: "min(80vh, 680px)",
+            overflowY: "auto", padding: "14px", color: "#f5f7ff",
+            background: "rgba(15, 28, 65, .97)", border: "2px solid #91b5ff",
+            borderRadius: "10px", boxShadow: "0 4px 18px rgba(0,0,0,.45)",
+            font: "13px/1.45 Arial, sans-serif", pointerEvents: "auto"
+        });
+        const heading = document.createElement("div");
+        heading.textContent = "AI DRIVER LAB 0.1.13";
+        heading.style.cssText = "font-weight:800;font-size:15px;margin-bottom:4px";
+        const status = document.createElement("div");
+        status.id = "polytrack-ai-driver-status";
+        status.textContent = "Ready — recorder and diagnostic probe idle";
+        status.style.cssText = "color:#bcd0ff;margin-bottom:10px";
+        const note = document.createElement("div");
+        note.textContent = "Records your keys and scans exposed game-object names. It automatically analyses 300 first-car state updates in the background and reports changing byte/float candidates once. No manual copying is needed. It does not steer or submit times.";
+        note.style.cssText = "color:#d4dcf5;font-size:11px;margin-bottom:10px";
+        const stats = document.createElement("div");
+        stats.id = "polytrack-ai-driver-stats";
+        stats.textContent = "0 input events · 0 saved sessions";
+        stats.style.cssText = "margin-bottom:10px;font-variant-numeric:tabular-nums";
+        const buttons = document.createElement("div");
+        buttons.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px";
+        const makeButton = (label, action, color) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = label;
+            button.style.cssText = "border:0;border-radius:6px;padding:8px 10px;background:" + color + ";color:white;font-weight:700;cursor:pointer";
+            button.addEventListener("click", action);
+            buttons.appendChild(button);
+        };
+        makeButton("Start recording", () => this.startRecording(), "#236b48");
+        makeButton("Stop & save", () => this.stopRecording(), "#8a4a28");
+        makeButton("Export JSON", () => this.exportData(), "#344f91");
+        makeButton("Scan game data", () => this.scanGameData(), "#6550a5");
+        makeButton("Export scan", () => this.exportProbe(), "#475b78");
+        makeButton("Hide", () => { panel.style.display = "none"; }, "#48516a");
+        const probeTitle = document.createElement("div");
+        probeTitle.textContent = "GAME DATA DIAGNOSTICS";
+        probeTitle.style.cssText = "font-weight:800;margin:8px 0 5px";
+        const probe = document.createElement("pre");
+        probe.id = "polytrack-ai-driver-probe";
+        probe.textContent = "No scan yet. Choose Scan game data.";
+        probe.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;background:rgba(0,0,0,.25);padding:8px;border-radius:6px;font:11px/1.4 monospace;color:#e2e9ff";
+        panel.append(heading, status, note, stats, buttons, probeTitle, probe);
+        document.body.appendChild(panel);
+        this.panel = panel;
+        this.updateStats();
+        this.renderProbe();
+    }
+
+    setStatus(message) {
+        const status = document.getElementById("polytrack-ai-driver-status");
+        if (status) status.textContent = message;
+    }
+
+    updateStats() {
+        const stats = document.getElementById("polytrack-ai-driver-stats");
+        if (stats) stats.textContent = this.events.length + " input events · " + this.sessions.length + " saved sessions";
+    }
+
+    startRecording() {
+        if (this.recording) return;
+        this.events = [];
+        this.startedAt = performance.now();
+        this.recording = true;
+        window.addEventListener("keydown", this.handleKeyDown, true);
+        window.addEventListener("keyup", this.handleKeyUp, true);
+        this.setStatus("Recording your driving inputs…");
+        this.updateStats();
+    }
+
+    stopRecording() {
+        if (!this.recording) {
+            this.setStatus("Recorder is idle");
+            return;
+        }
+        this.recording = false;
+        window.removeEventListener("keydown", this.handleKeyDown, true);
+        window.removeEventListener("keyup", this.handleKeyUp, true);
+        const durationMs = Math.round(performance.now() - this.startedAt);
+        if (this.events.length) {
+            this.sessions.push({ createdAt: new Date().toISOString(), durationMs, eventCount: this.events.length, events: this.events });
+            this.saveSessions();
+            this.setStatus("Saved session " + this.sessions.length + " (" + this.events.length + " input events)");
+        } else {
+            this.setStatus("No tracked key inputs recorded");
+        }
+        this.events = [];
+        this.updateStats();
+    }
+
+    downloadJson(filename, payload) {
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    exportData() {
+        this.downloadJson("polytrack-practice-recordings.json", {
+            app: "PolyTrack AI Driver Lab", version: "0.1.13",
+            dataType: "keyboard-input-recordings", sessions: this.sessions
+        });
+        this.setStatus("Exported saved practice recordings");
+    }
+
+    exportProbe() {
+        if (!this.lastProbe) {
+            this.setStatus("Run Scan game data first");
+            return;
+        }
+        this.downloadJson("polytrack-game-diagnostics.json", this.lastProbe);
+        this.setStatus("Exported diagnostic scan");
+    }
+}
+
+export let polyMod = new PolyTrackAIDriverLab();
