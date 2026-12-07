@@ -118,6 +118,12 @@ class PolyTrackAIDriverLab extends PolyMod {
         lines.push("PML reference: " + (this.lastProbe.pml.available ? "available" : "not available"));
         lines.push("PML methods: " + (this.lastProbe.pml.methods.join(", ") || "none detected"));
         lines.push("");
+        for (const probe of (this.lastProbe.scopeProbes || [])) {
+            lines.push(probe.label + ": " + (probe.ok ? "OK (" + probe.type + ")" : "FAILED"));
+            if (probe.ok) lines.push("  names: " + (probe.names.join(", ") || "none returned"));
+            else lines.push("  error: " + probe.error);
+        }
+        lines.push("");
         if (!this.lastProbe.candidateGlobals.length) {
             lines.push("No matching global objects found. Game state may be inside modules or closures.");
         }
