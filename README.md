@@ -2,18 +2,18 @@
 
 A local-practice mod for PolyTrack 0.6.3.
 
-## Current status — 0.1.6
+## Current status — 0.1.7
 
 The mod includes:
 - A keyboard practice recorder for WASD, arrow keys, and space.
 - Local session storage, including compatibility with recordings saved by 0.1.4.
 - JSON export of practice recordings.
-- A diagnostic probe that lists candidate game-related global object names and their property keys, plus exposed PolyModLoader method names.
+- A diagnostic probe for exposed game-object names, plus simulation-worker message and car-state samples written to the browser console.
 - Optional JSON export of the diagnostic scan.
 
-The diagnostic probe evaluates Object.getOwnPropertyNames(globalThis) through both PolyModLoader access methods and lists names only; it does not read or change car-state values. It helps establish whether the game-bundle scope exposes useful globals before any autonomous driving is attempted.
+The worker probe uses PolyModLoader's simulation-worker mixin API to log incoming/outgoing message types and a small sample of car-state buffers. It is diagnostic only; it does not alter simulation controls.
 
-This is not yet an autonomous driver. It does not control the car or submit leaderboard times.
+This is not yet an autonomous driver. It does not control the car or submit leaderboard times. To inspect worker logs, open the browser console with Ctrl+Shift+J, drive briefly, then copy the lines beginning `[AI Driver Lab worker]` into the chat.
 
 ## Install with PolyModLoader
 
