@@ -696,6 +696,7 @@ class PolyTrackAIDriverLab extends PolyMod {
                 for (const k of [1,3,5,7,11]) {
                     const perActionStats = Object.create(null);
                     let correctCount = 0;
+                    let evaluatedRows = 0;
                     for (const row of nearestTest) {
                         const nearest = nearestTrain.map(candidate => {
                             let sum = 0;
@@ -715,6 +716,11 @@ class PolyTrackAIDriverLab extends PolyMod {
                         const stats = perActionStats[row.action] || (perActionStats[row.action] = {tested:0, correct:0});
                         stats.tested++;
                         if (predicted === row.action) { correctCount++; stats.correct++; }
+                        evaluatedRows++;
+                        if (evaluatedRows % 40 === 0) {
+                            this.setStatus("Comparing model settings… " + evaluatedRows + " / " + nearestTest.length);
+                            await new Promise(resolve => setTimeout(resolve, 0));
+                        }
                     }
                     neighbourExperiments.push({
                         k, features:featureSet.name,
