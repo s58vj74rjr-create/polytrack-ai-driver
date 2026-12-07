@@ -2,7 +2,7 @@
 
 A local-practice mod for PolyTrack 0.6.3.
 
-## Current status — 0.1.5
+## Current status — 0.1.6
 
 The mod includes:
 - A keyboard practice recorder for WASD, arrow keys, and space.
@@ -11,7 +11,7 @@ The mod includes:
 - A diagnostic probe that lists candidate game-related global object names and their property keys, plus exposed PolyModLoader method names.
 - Optional JSON export of the diagnostic scan.
 
-The diagnostic probe reads names and property keys only; it does not read or change car-state values. It helps identify a supported telemetry route before any autonomous driving is attempted.
+The diagnostic probe evaluates Object.getOwnPropertyNames(globalThis) through both PolyModLoader access methods and lists names only; it does not read or change car-state values. It helps establish whether the game-bundle scope exposes useful globals before any autonomous driving is attempted.
 
 This is not yet an autonomous driver. It does not control the car or submit leaderboard times.
 
