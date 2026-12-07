@@ -245,7 +245,7 @@ self.postMessage = function (...args) {
                 })).sort((a,b) => b.samples-a.samples);
                 const report = {version:"0.1.25", samples:__aiDriverAutoCount, bufferCount:buffers.length, byteLength:227, decodedState:{lastFrame:__aiDriverDecodedLast, ranges:__aiDriverDecodedRanges, errors:__aiDriverDecodedErrors}, stateQuality, controlCoverage:{actionCounts:__aiDriverControlCounts, steeringRange:__aiDriverDecodedRanges.steering, variedSteeringObserved:__aiDriverDecodedRanges.steering.min < -0.08 || __aiDriverDecodedRanges.steering.max > 0.08, note:"If only accelerate appears, this capture did not include recorded steering or braking inputs."}, policyTraining:{method:"state-binned control imitation from decoded game control bits", bins:policyBins, note:"Exploratory labels only; not yet a driving policy."}, actionEffects:{method:"consecutive-frame outcome summaries grouped by the previously observed control action, speed band and wheel contact count", bins:actionEffects, note:"Observed correlations only; not proof that an action caused an outcome."}};
                 console.log('[AI Driver Lab] AUTOMATIC STATE ANALYSIS\\n' + JSON.stringify(report));
-                __aiDriverSaveTrainingRun({id:"run-" + Date.now(), createdAt:new Date().toISOString(), version:"0.1.24", sampleCount:__aiDriverTrainingSamples.length, samples:__aiDriverTrainingSamples.slice()});
+                __aiDriverSaveTrainingRun({id:"run-" + Date.now(), createdAt:new Date().toISOString(), version:"0.1.25", sampleCount:__aiDriverTrainingSamples.length, samples:__aiDriverTrainingSamples.slice()});
                 __aiDriverTrainingSamples.length = 0;
                 __aiDriverAutoCount = 0;
             }
@@ -561,7 +561,7 @@ class PolyTrackAIDriverLab extends PolyMod {
 
     exportData() {
         this.downloadJson("polytrack-practice-recordings.json", {
-            app: "PolyTrack AI Driver Lab", version: "0.1.24",
+            app: "PolyTrack AI Driver Lab", version: "0.1.25",
             dataType: "keyboard-input-recordings", sessions: this.sessions
         });
         this.setStatus("Exported saved practice recordings");
@@ -684,7 +684,7 @@ class PolyTrackAIDriverLab extends PolyMod {
             const model = JSON.parse(raw);
             this.downloadJson("polytrack-ai-driver-model.json", {
                 app: "PolyTrack AI Driver Lab",
-                version: "0.1.24",
+                version: "0.1.25",
                 dataType: "offline keyboard-to-car-state imitation model",
                 model
             });
@@ -710,7 +710,7 @@ class PolyTrackAIDriverLab extends PolyMod {
                 };
             });
             if (!runs.length) { this.setStatus("No AI training runs saved yet — complete a 300-sample capture first"); return; }
-            this.downloadJson("polytrack-ai-training-data.json", {app:"PolyTrack AI Driver Lab", version:"0.1.24", dataType:"local decoded car-state training samples", runs});
+            this.downloadJson("polytrack-ai-training-data.json", {app:"PolyTrack AI Driver Lab", version:"0.1.25", dataType:"local decoded car-state training samples", runs});
             this.setStatus("Exported " + runs.length + " local training run(s)");
         } catch (error) { this.setStatus("Training export unavailable: " + String(error && error.message || error)); }
     }
