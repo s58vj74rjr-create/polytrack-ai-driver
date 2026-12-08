@@ -243,9 +243,9 @@ self.postMessage = function (...args) {
                     checkpointChanges:bin.checkpointChanges,
                     nextSampleAirborneRate:Number((bin.airborneSamples/bin.samples).toFixed(3))
                 })).sort((a,b) => b.samples-a.samples);
-                const report = {version:"0.1.32", samples:__aiDriverAutoCount, bufferCount:buffers.length, byteLength:227, decodedState:{lastFrame:__aiDriverDecodedLast, ranges:__aiDriverDecodedRanges, errors:__aiDriverDecodedErrors}, stateQuality, controlCoverage:{actionCounts:__aiDriverControlCounts, steeringRange:__aiDriverDecodedRanges.steering, variedSteeringObserved:__aiDriverDecodedRanges.steering.min < -0.08 || __aiDriverDecodedRanges.steering.max > 0.08, note:"If only accelerate appears, this capture did not include recorded steering or braking inputs."}, policyTraining:{method:"state-binned control imitation from decoded game control bits", bins:policyBins, note:"Exploratory labels only; not yet a driving policy."}, actionEffects:{method:"consecutive-frame outcome summaries grouped by the previously observed control action, speed band and wheel contact count", bins:actionEffects, note:"Observed correlations only; not proof that an action caused an outcome."}};
+                const report = {version:"0.1.33", samples:__aiDriverAutoCount, bufferCount:buffers.length, byteLength:227, decodedState:{lastFrame:__aiDriverDecodedLast, ranges:__aiDriverDecodedRanges, errors:__aiDriverDecodedErrors}, stateQuality, controlCoverage:{actionCounts:__aiDriverControlCounts, steeringRange:__aiDriverDecodedRanges.steering, variedSteeringObserved:__aiDriverDecodedRanges.steering.min < -0.08 || __aiDriverDecodedRanges.steering.max > 0.08, note:"If only accelerate appears, this capture did not include recorded steering or braking inputs."}, policyTraining:{method:"state-binned control imitation from decoded game control bits", bins:policyBins, note:"Exploratory labels only; not yet a driving policy."}, actionEffects:{method:"consecutive-frame outcome summaries grouped by the previously observed control action, speed band and wheel contact count", bins:actionEffects, note:"Observed correlations only; not proof that an action caused an outcome."}};
                 console.log('[AI Driver Lab] AUTOMATIC STATE ANALYSIS\\n' + JSON.stringify(report));
-                __aiDriverSaveTrainingRun({id:"run-" + Date.now(), createdAt:new Date().toISOString(), version:"0.1.32", sampleCount:__aiDriverTrainingSamples.length, samples:__aiDriverTrainingSamples.slice()});
+                __aiDriverSaveTrainingRun({id:"run-" + Date.now(), createdAt:new Date().toISOString(), version:"0.1.33", sampleCount:__aiDriverTrainingSamples.length, samples:__aiDriverTrainingSamples.slice()});
                 __aiDriverTrainingSamples.length = 0;
                 __aiDriverAutoCount = 0;
             }
@@ -253,6 +253,54 @@ self.postMessage = function (...args) {
     } catch (error) { console.log('[AI Driver Lab] automatic analysis error', String(error)); }
     return __aiDriverOriginalPostMessage(...args);
 };
+`;
+
+const WORKER_CONTROL_HOOK = `
+function __aiDriverInstallControlBridge() {
+ const key="__aiDriverControlBridgeV1";
+ if(self[key]) return;
+ const state={enabled:false,model:null,channel:null,lastLog:0}; self[key]=state;
+ try {
+  if(typeof BroadcastChannel!=="function") return;
+  const channel=new BroadcastChannel("polytrack-ai-driver-control-v1"); state.channel=channel;
+  channel.addEventListener("message",event=>{
+   const data=event.data; if(!data||typeof data!=="object") return;
+   if(data.type==="model"){const model=data.model;state.model=model&&Array.isArray(model.nearestNeighbors)?model.nearestNeighbors.slice(0,900):null;}
+   else if(data.type==="enabled") state.enabled=data.enabled===true;
+  });
+  channel.postMessage({type:"ready"});
+ } catch(error){console.warn("[AI Driver Lab] control bridge unavailable",String(error));}
+}
+__aiDriverInstallControlBridge();
+try {
+ const bridge=self.__aiDriverControlBridgeV1;
+ if(bridge&&bridge.enabled&&bridge.model&&e&&e.userControls){
+  const bytes=new Uint8Array(t.HEAPU8.buffer,i,227),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let p=7; const speed=view.getFloat32(p,true);p+=4; const flags=view.getUint8(p++);
+  if(flags&2)p+=3; const checkpoint=view.getUint16(p,true);p+=2;p+=28;
+  const impulseCount=view.getUint8(p++);if(impulseCount>4)throw new Error("invalid impulse count");p+=impulseCount*4;
+  let wheels=0;for(let w=0;w<4;w++){if(flags&(8<<w)){wheels++;p+=24;}}
+  p+=64;const steering=view.getFloat32(p,true);
+  if(Number.isFinite(speed)&&Number.isFinite(steering)){
+   const nearest=[];
+   for(let k=0;k<bridge.model.length;k++){
+    const row=bridge.model[k],f=row&&row.features;if(!Array.isArray(f)||f.length<4)continue;
+    const ds=(speed-Number(f[0]))/70,dt=(steering-Number(f[1]))/0.3,dw=(wheels-Number(f[2]))/2,dc=(checkpoint-Number(f[3]))/8;
+    const distance=ds*ds+dt*dt+dw*dw+dc*dc;
+    if(Number.isFinite(distance)){nearest.push({distance,action:String(row.action||"coast")});if(nearest.length>28){nearest.sort((a,b)=>a.distance-b.distance);nearest.length=14;}}
+   }
+   nearest.sort((a,b)=>a.distance-b.distance);
+   const votes=Object.create(null),limits=Math.min(9,nearest.length);
+   for(let k=0;k<limits;k++){const item=nearest[k],weight=1/(0.04+item.distance);votes[item.action]=(votes[item.action]||0)+weight;}
+   const ranked=Object.entries(votes).sort((a,b)=>b[1]-a[1]);
+   if(ranked.length&&nearest[0].distance<5.5){
+    const action=ranked[0][0],parts=action.split("+");
+    r={up:parts.includes("accelerate"),down:parts.includes("brake"),left:parts.includes("left"),right:parts.includes("right"),reset:false};
+    const now=Date.now();if(now-bridge.lastLog>3000){bridge.lastLog=now;console.log("[AI Driver Lab] experimental imitation control",{speedKmh:Number(speed.toFixed(1)),steering:Number(steering.toFixed(3)),wheels,action,neighbours:limits,nearestDistance:Number(nearest[0].distance.toFixed(3))});}
+   }
+  }
+ }
+} catch(error){const bridge=self.__aiDriverControlBridgeV1;if(bridge&&!bridge.errorLogged){bridge.errorLogged=true;console.warn("[AI Driver Lab] control step skipped",String(error&&error.message||error));}}
 `;
 
 const WORKER_IN_HOOK = `
@@ -314,6 +362,11 @@ class PolyTrackAIDriverLab extends PolyMod {
                     token: "const r = i.data;",
                     func: WORKER_IN_HOOK
                 });
+                pml.registerSimWorkerMixin({
+                    type: MixinType.INSERT,
+                    token: "function n(e, r) {",
+                    func: WORKER_CONTROL_HOOK
+                });
                 this.workerHookRegistered = true;
             } catch (error) {
                 this.workerHookError = String(error && error.message || error);
@@ -340,10 +393,37 @@ class PolyTrackAIDriverLab extends PolyMod {
                 this.panelMountObserver.observe(document.documentElement, { childList: true, subtree: true });
             }
         };
-        this.postInit = () => this.schedulePanelMount();
+        this.postInit = () => { this.setupControlBridge(); this.schedulePanelMount(); };
         this.onGameLoad = () => this.schedulePanelMount();
     }
 
+    setupControlBridge() {
+        if (typeof BroadcastChannel !== "function" || this.controlChannel) return;
+        try {
+            this.controlChannel = new BroadcastChannel("polytrack-ai-driver-control-v1");
+            this.controlChannel.addEventListener("message", event => { if (event.data && event.data.type === "ready") this.publishModel(); });
+            this.publishModel();
+        } catch (error) { this.setStatus("AI control bridge unavailable: " + String(error && error.message || error)); }
+    }
+    publishModel() {
+        if (!this.controlChannel) return;
+        try {
+            const raw=localStorage.getItem("polytrack-ai-driver-local-model");
+            if(!raw){this.controlChannel.postMessage({type:"model",model:null});return;}
+            const model=JSON.parse(raw),rows=Array.isArray(model.nearestNeighbors)?model.nearestNeighbors:[];
+            const compact=rows.length>900?Array.from({length:900},(_,i)=>rows[Math.floor(i*(rows.length-1)/899)]):rows;
+            this.controlChannel.postMessage({type:"model",model:{nearestNeighbors:compact}});
+        } catch(error){this.setStatus("Could not send the trained model to the game worker: "+String(error&&error.message||error));}
+    }
+    toggleAI() {
+        const next=!this.aiEnabled;
+        if(next){let model=null;try{model=JSON.parse(localStorage.getItem("polytrack-ai-driver-local-model")||"null");}catch(_){}
+            if(!model||!Array.isArray(model.nearestNeighbors)||model.nearestNeighbors.length<20){this.setStatus("Train the local model first (at least 20 matched samples) before enabling experimental AI.");return;}}
+        this.aiEnabled=next;
+        if(this.controlChannel){this.controlChannel.postMessage({type:"enabled",enabled:this.aiEnabled});if(this.aiEnabled)this.publishModel();}
+        this.setStatus(this.aiEnabled?"Experimental AI is ON. It imitates learned controls; watch closely and switch it OFF if it goes off course.":"AI is OFF. Manual driving is back in control.");
+        const button=document.getElementById("polytrack-ai-driver-toggle");if(button)button.textContent=this.aiEnabled?"AI ON — switch OFF":"AI OFF — switch ON";
+    }
     loadSessions() {
         const read = (key) => {
             try {
@@ -419,7 +499,7 @@ class PolyTrackAIDriverLab extends PolyMod {
         }).slice(0, 30);
         this.lastProbe = {
             app: "PolyTrack AI Driver Lab",
-            version: "0.1.32",
+            version: "0.1.33",
             scannedAt: new Date().toISOString(),
             note: "Names only. Probes evaluate Object.getOwnPropertyNames(globalThis); no game-state values are read or changed.",
             pml: { available: !!this.pml, methods },
@@ -473,7 +553,7 @@ class PolyTrackAIDriverLab extends PolyMod {
             font: "13px/1.45 Arial, sans-serif", pointerEvents: "auto"
         });
         const heading = document.createElement("div");
-        heading.textContent = "AI DRIVER LAB 0.1.32";
+        heading.textContent = "AI DRIVER LAB 0.1.33";
         heading.style.cssText = "font-weight:800;font-size:15px;margin-bottom:4px";
         const status = document.createElement("div");
         status.id = "polytrack-ai-driver-status";
@@ -500,6 +580,10 @@ class PolyTrackAIDriverLab extends PolyMod {
         makeButton("Stop & save", () => this.stopRecording(), "#8a4a28");
         makeButton("Export JSON", () => this.exportData(), "#344f91");
         makeButton("Train local model", () => this.trainLocalModel(), "#286b79");
+        const aiToggle=document.createElement("button");aiToggle.id="polytrack-ai-driver-toggle";aiToggle.type="button";
+        aiToggle.textContent="AI OFF — switch ON";
+        aiToggle.style.cssText="border:0;border-radius:6px;padding:8px 10px;background:#6b4f9b;color:white;font-weight:700;cursor:pointer";
+        aiToggle.addEventListener("click",()=>this.toggleAI());buttons.appendChild(aiToggle);
         makeButton("Export trained model", () => this.exportModel(), "#286b79");
         makeButton("Export AI training", () => this.exportTrainingData(), "#286b79");
         makeButton("Scan game data", () => this.scanGameData(), "#6550a5");
@@ -580,7 +664,7 @@ class PolyTrackAIDriverLab extends PolyMod {
 
     exportData() {
         this.downloadJson("polytrack-practice-recordings.json", {
-            app: "PolyTrack AI Driver Lab", version: "0.1.32",
+            app: "PolyTrack AI Driver Lab", version: "0.1.33",
             dataType: "keyboard-input-recordings", sessions: this.sessions
         });
         this.setStatus("Exported saved practice recordings");
@@ -767,8 +851,9 @@ class PolyTrackAIDriverLab extends PolyMod {
                 const total = ranked.reduce((sum, item) => sum + item[1], 0);
                 return {state, samples:total, preferredAction:ranked[0][0], confidence:Number((ranked[0][1]/total).toFixed(3)), actionCounts:Object.fromEntries(ranked)};
             }).sort((a,b) => b.samples-a.samples);
-            const model = {version:"0.1.32", trainedAt:new Date().toISOString(), runCount:runs.length, sampleCount:samples.length, matchedSamples:matched, bins:policy, actionCounts:actions, validation, nearestValidation, nearestNeighbors:matchedRows.map(row => ({features:row.features, action:row.action})), note:"Offline imitation model using time-aligned keyboard input and car-state samples. It does not control the car."};
+            const model = {version:"0.1.33", trainedAt:new Date().toISOString(), runCount:runs.length, sampleCount:samples.length, matchedSamples:matched, bins:policy, actionCounts:actions, validation, nearestValidation, nearestNeighbors:matchedRows.map(row => ({features:row.features, action:row.action})), note:"Offline imitation model using time-aligned keyboard input and car-state samples. Experimental nearest-neighbour imitation controller; not a track-aware or guaranteed-safe autonomous driver."};
             localStorage.setItem("polytrack-ai-driver-local-model", JSON.stringify(model));
+            this.publishModel();
             const actionSummary = Object.entries(actions).map(([name,count]) => name + ": " + count).join(", ");
             this.setStatus("Model trained: " + matched + " matches, " + policy.length + " bins. Bin baseline: " + (validation.accuracyOnCoveredSamples === null ? "n/a" : Math.round(validation.accuracyOnCoveredSamples * 100) + "%") + " (" + covered + "/" + tested + " covered). Nearest-neighbour: " + (nearestValidation.accuracy === null ? "n/a" : Math.round(nearestValidation.accuracy * 100) + "%") + " (" + nearestValidation.testSamples + "/" + nearestValidation.testSamples + " covered).");
         } catch (error) {
@@ -783,7 +868,7 @@ class PolyTrackAIDriverLab extends PolyMod {
             const model = JSON.parse(raw);
             this.downloadJson("polytrack-ai-driver-model.json", {
                 app: "PolyTrack AI Driver Lab",
-                version: "0.1.32",
+                version: "0.1.33",
                 dataType: "offline keyboard-to-car-state imitation model",
                 model
             });
@@ -809,7 +894,7 @@ class PolyTrackAIDriverLab extends PolyMod {
                 };
             });
             if (!runs.length) { this.setStatus("No AI training runs saved yet — complete a 300-sample capture first"); return; }
-            this.downloadJson("polytrack-ai-training-data.json", {app:"PolyTrack AI Driver Lab", version:"0.1.32", dataType:"local decoded car-state training samples", runs});
+            this.downloadJson("polytrack-ai-training-data.json", {app:"PolyTrack AI Driver Lab", version:"0.1.33", dataType:"local decoded car-state training samples", runs});
             this.setStatus("Exported " + runs.length + " local training run(s)");
         } catch (error) { this.setStatus("Training export unavailable: " + String(error && error.message || error)); }
     }
