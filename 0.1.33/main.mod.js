@@ -340,6 +340,7 @@ try {
 class PolyTrackAIDriverLab extends PolyMod {
     constructor() {
         super();
+        this.touchingPhysics = true;
         this.recording = false;
         this.startedAt = 0;
         this.events = [];
@@ -401,7 +402,12 @@ class PolyTrackAIDriverLab extends PolyMod {
         if (typeof BroadcastChannel !== "function" || this.controlChannel) return;
         try {
             this.controlChannel = new BroadcastChannel("polytrack-ai-driver-control-v1");
-            this.controlChannel.addEventListener("message", event => { if (event.data && event.data.type === "ready") this.publishModel(); });
+            this.controlChannel.addEventListener("message", event => {
+                if (event.data && event.data.type === "ready") {
+                    this.publishModel();
+                    this.controlChannel.postMessage({type:"enabled", enabled:this.aiEnabled === true});
+                }
+            });
             this.publishModel();
         } catch (error) { this.setStatus("AI control bridge unavailable: " + String(error && error.message || error)); }
     }
